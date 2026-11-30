@@ -1,0 +1,19 @@
+#include 'totvs.ch'
+#include 'tlpp-core.th'
+
+/*/{Protheus.doc} U_FA740BRW
+    Ponto de entrada para adicao de itens no menu de outras acoes da rotina funcoes contas a receber.
+    @type  Function
+    @author Klaus Wolfgram
+    @since 27/11/2026
+    @version 1.0
+    /*/
+Function U_FA740BRW()
+
+    Local aRotAdd as Array
+
+    aRotAdd := array(0)
+
+    aadd(aRotAdd,{'Boleto Santander','custom.sigafin.boleto.santander.u_imprimir(SE1->E1_FILIAL,SE1->E1_PREFIXO,SE1->E1_NUM)',0,6})
+    
+Return aRotAdd
