@@ -30,7 +30,7 @@ Static nCBAltura  := 1.4
 /*/
 
 Function U_IMPRIMIR(_cFilial,_cPrefixo,_cTitulo,_cBanco,_cAgencia,_cConta,_cSubConta)
-    
+
     Local aTitulos           := {}
 
     // Compartilhada com criaSX1 durante a execucao desta rotina.
@@ -63,7 +63,9 @@ Function U_IMPRIMIR(_cFilial,_cPrefixo,_cTitulo,_cBanco,_cAgencia,_cConta,_cSubC
 
         IF empty(_cBanco) .Or. empty(_cAgencia) .Or. empty(_cConta) .Or. empty(_cSubConta)
 
-            pergunte(cPerg,.T.)
+            IF .not. pergunte(cPerg,.T.)
+                Return .F.
+            EndIF
 
             _cBanco         := MV_PAR05
             _cAgencia       := MV_PAR06
@@ -97,17 +99,13 @@ Function U_IMPRIMIR(_cFilial,_cPrefixo,_cTitulo,_cBanco,_cAgencia,_cConta,_cSubC
         Return fwAlertError('Paramentros de Bancos (SEE) nao encontrados','Erro')
     EndIF
 
-aTitulos := getTitulos(_cFilial)
+    aTitulos := getTitulos(_cFilial)
 
     IF len(aTitulos) = 0
         Return
     EndIF
 
-    dbSelectArea("SE1")
-    dbSetOrder(1)
-    //
-    processa({|| montarel(aTitulos)})
-    //
+    processa({|| montarel(aTitulos,_cFilial)})
 Return Nil
 
     //-- Monta a estrutura de impressao
@@ -116,144 +114,216 @@ Return Nil
     @type  Static Function
     @author Klaus Wolfgram
 /*/
-Static Function montarel(aTitulos)
-    Local aDadosTit          := {}
-    Local nTaxaJur           := 0
-    Local oPrint
-    Local x
-    Local aDadosEmp          := { alltrim(SM0->M0_NOMECOM)                                        ,; //[1]Nome da Empresa
-    "-"+SM0->M0_ENDCOB                                                                      ,; //[2]Endereço
-    "-"+alltrim(SM0->M0_BAIRCOB)+", "+alltrim(SM0->M0_CIDCOB)+", "+SM0->M0_ESTCOB           ,; //[3]Complemento
-    "CEP: "+Subs(SM0->M0_CEPCOB,1,5)+"-"+Subs(SM0->M0_CEPCOB,6,3)                           ,; //[4]CEP
-    "PABX/FAX: "+SM0->M0_TEL                                                                ,; //[5]Telefones
-    "- CNPJ: "+Subs(SM0->M0_CGC,1,2)+"."+Subs(SM0->M0_CGC,3,3)+"."+                         ;  //[6]
-    Subs(SM0->M0_CGC,6,3)+"/"+Subs(SM0->M0_CGC,9,4)+"-"+                                    ;  //[6]
-    Subs(SM0->M0_CGC,13,2)                                                                  ,; //[6]CGC
-    "I.E.: "+Subs(SM0->M0_INSC,1,3)+"."+Subs(SM0->M0_INSC,4,3)+"."+                         ;  //[7]
-    Subs(SM0->M0_INSC,7,3)+"."+Subs(SM0->M0_INSC,10,3)                                      }  //[7]I.E
+Static Function montarel(aTitulos as Array,cCodFil as Character)
 
-    Local aDatSacado
-    Local aBolText           := {"ATÉ O VENCIMENTO PAGUE PREFERENCIALMENTE NO SANTANDER"   ,;
-    "APÓS O VENCIMENTO PAGUE SOMENTE NO SANTANDER"                                   ,;
-    ""                                                                              ,;
-    ""                                                                              ,;
-    ""                                                                              ,;
-    "Doc.Origem : "                                                                 ,;
-    "NÃO RECEBER APÓS 30 DIAS DE VENCIDO"                                           ,;
-    "PREZADO CLIENTE, NAO UTILIZE DOC,TED, TRANSFERÊNCIA OU DEPÓSITO BANCÁRIO"      ,;
-    "SIMPLES COMO FORMA DE PAGAMENTO. NOSSO SISTEMA NÃO IDENTIFICA ESTES PAGAMENTOS"}
-    Local aCodBarras         := {}
-    Local _nVlrAbat          := 0
-    Local aDadosBanco
+    Local aDadosTit          as Array
+    Local nTaxaJur           as Numeric
+    Local oPrint             as Object
+    Local x                  as Numeric
+    Local dVencimento        as Date
+    Local cFatorV            as Character
+    Local cNossoNumero       as Character
+    Local cCodigoBenef       as Character
+    Local cDocumento         as Character
+    Local nValorBoleto       as Numeric
+    Local nImpressos         as Numeric
+    Local cFalhas            as Character
+    Local aDadosEmp          as Array
+    Local aDatSacado         as Array
+    Local aBolText           as Array
+    Local aCodBarras         as Array
+    Local aDadosBanco        as Array
 
-    oPrint:= TMSPrinter():new( "Boleto Laser" )
+    aDadosTit    := {}
+    nTaxaJur     := 0
+    cCodigoBenef := left(alltrim(SEE->EE_CODEMP),7)
+    nImpressos   := 0
+    cFalhas      := ''
+    aDadosEmp    := {}
+    // [1] Nome do beneficiário
+    aadd(aDadosEmp,alltrim(SM0->M0_NOMECOM))
+    // [2] Endereço de cobrança
+    aadd(aDadosEmp,"-"+SM0->M0_ENDCOB)
+    // [3] Bairro, município e UF
+    aadd(aDadosEmp,"-"+alltrim(SM0->M0_BAIRCOB)+", "+alltrim(SM0->M0_CIDCOB)+", "+SM0->M0_ESTCOB)
+    // [4] CEP formatado
+    aadd(aDadosEmp,"CEP: "+subs(SM0->M0_CEPCOB,1,5)+"-"+subs(SM0->M0_CEPCOB,6,3))
+    // [5] Telefone e fax
+    aadd(aDadosEmp,"PABX/FAX: "+SM0->M0_TEL)
+    // [6] CNPJ formatado
+    aadd(aDadosEmp,"- CNPJ: "+subs(SM0->M0_CGC,1,2)+"."+subs(SM0->M0_CGC,3,3)+"."+ subs(SM0->M0_CGC,6,3)+"/"+subs(SM0->M0_CGC,9,4)+"-"+ subs(SM0->M0_CGC,13,2))
+    // [7] Inscrição estadual formatada
+    aadd(aDadosEmp,"I.E.: "+subs(SM0->M0_INSC,1,3)+"."+subs(SM0->M0_INSC,4,3)+"."+ subs(SM0->M0_INSC,7,3)+"."+subs(SM0->M0_INSC,10,3))
+    aBolText     := {}
+    // [1] Orientação de pagamento até o vencimento
+    aadd(aBolText,"ATÉ O VENCIMENTO PAGUE PREFERENCIALMENTE NO SANTANDER")
+    // [2] Orientação de pagamento após o vencimento
+    aadd(aBolText,"APÓS O VENCIMENTO PAGUE SOMENTE NO SANTANDER")
+    // [3] Linha de instrução vazia
+    aadd(aBolText,"")
+    // [4] Prefixo da instrução de juros, vazio
+    aadd(aBolText,"")
+    // [5] Posição sem texto
+    aadd(aBolText,"")
+    // [6] Rótulo do documento de origem
+    aadd(aBolText,"Doc.Origem : ")
+    // [7] Limite de dias para recebimento após o vencimento
+    aadd(aBolText,"NÃO RECEBER APÓS 30 DIAS DE VENCIDO")
+    // [8] Orientação sobre formas de pagamento
+    aadd(aBolText,"PREZADO CLIENTE, NAO UTILIZE DOC,TED, TRANSFERÊNCIA OU DEPÓSITO BANCÁRIO")
+    // [9] Complemento da orientação sobre formas de pagamento
+    aadd(aBolText,"SIMPLES COMO FORMA DE PAGAMENTO. NOSSO SISTEMA NÃO IDENTIFICA ESTES PAGAMENTOS")
+    aCodBarras   := {}
+
+    IF len(cCodigoBenef) <> 7 .Or. .not. somenteDigitos(cCodigoBenef)
+        fwAlertError('O codigo do beneficiario Santander deve iniciar com sete algarismos.','Boleto Santander')
+        Return Nil
+    EndIF
+
+    oPrint := tMSPrinter():new("Boleto Laser")
     oPrint:setPortrait() // ou SetLandscape()
-    oPrint:startPage()   // Inicia uma nova página
 
     For x := 1 To len(aTitulos)
 
         SE1->(dbSetOrder(1))
         SE1->(dbGoTo(aTitulos[x]))
+        IF SE1->(eof() .Or. deleted())
+            cFalhas += 'Registro ' + cValToChar(aTitulos[x]) + ' - Titulo indisponivel.' + chr(13) + chr(10)
+            incProc()
+            Loop
+        EndIF
 
-//Posiciona o SA1 (Cliente)
-        dbSelectArea("SA1")
-        dbSetOrder(1)
-        dbSeek(xFilial()+SE1->E1_CLIENTE+SE1->E1_LOJA,.T.)
+        cDocumento  := alltrim(SE1->E1_PREFIXO) + '-' + alltrim(SE1->E1_NUM) + '/' + alltrim(SE1->E1_PARCELA)
 
-        dbSelectArea("SE1")
+        dVencimento := SE1->E1_VENCREA
+        cFatorV     := fatorVencimento(dVencimento)
+        IF empty(cFatorV)
+            cFalhas += cDocumento + ' - Vencimento fora do intervalo do fator Santander.' + chr(13) + chr(10)
+            incProc()
+            Loop
+        EndIF
 
-        aDadosBanco  := {"033"                                  ,;     // [1]Numero do Banco
-        "SANTANDER"                                             ,;     // [2]Nome do Banco
-        SA6->A6_AGENCIA                                         ,;     // [3]Agência
-        SA6->A6_NUMCON                                          ,;     // [4]Conta Corrente
-        SA6->A6_DVCTA                                           ,;     // [5]DÃ­gito da conta corrente
-        alltrim(SEE->EE_CODCART)                                ,;     // [6]Codigo da Carteira
-        SA6->A6_DVAGE                                           }      // [7]Digito da agencia
+        SA1->(dbSetOrder(1))
+        IF .not. SA1->(dbSeek(xFilial('SA1',cCodFil)+SE1->E1_CLIENTE+SE1->E1_LOJA))
+            cFalhas += cDocumento + ' - Pagador nao encontrado.' + chr(13) + chr(10)
+            incProc()
+            Loop
+        EndIF
+
+        aDadosBanco  := {}
+        // [1] Código do banco
+        aadd(aDadosBanco,"033")
+        // [2] Nome do banco
+        aadd(aDadosBanco,"SANTANDER")
+        // [3] Agência
+        aadd(aDadosBanco,SA6->A6_AGENCIA)
+        // [4] Número da conta corrente
+        aadd(aDadosBanco,SA6->A6_NUMCON)
+        // [5] Dígito da conta corrente
+        aadd(aDadosBanco,SA6->A6_DVCTA)
+        // [6] Código da carteira
+        aadd(aDadosBanco,alltrim(SEE->EE_CODCART))
+        // [7] Dígito da agência
+        aadd(aDadosBanco,SA6->A6_DVAGE)
 
         IF empty(SA1->A1_ENDCOB)
 
-            aDatSacado   := {alltrim(SA1->A1_NOME)              ,;    // [1]Razão Social
-            alltrim(SA1->A1_COD )+"-"+SA1->A1_LOJA              ,;    // [2]Código
-            alltrim(SA1->A1_END )+"-"+alltrim(SA1->A1_BAIRRO)   ,;    // [3]Endereço
-            alltrim(SA1->A1_MUN )                               ,;    // [4]Cidade
-            SA1->A1_EST                                         ,;    // [5]Estado
-            SA1->A1_CEP                                         ,;    // [6]CEP
-            SA1->A1_CGC                                         }     // [7]CGC
+            aDatSacado   := {}
+            // [1] Nome do pagador
+            aadd(aDatSacado,alltrim(SA1->A1_NOME))
+            // [2] Código e loja do pagador
+            aadd(aDatSacado,alltrim(SA1->A1_COD )+"-"+SA1->A1_LOJA)
+            // [3] Endereço e bairro cadastrais
+            aadd(aDatSacado,alltrim(SA1->A1_END )+"-"+alltrim(SA1->A1_BAIRRO))
+            // [4] Município cadastral
+            aadd(aDatSacado,alltrim(SA1->A1_MUN ))
+            // [5] UF cadastral
+            aadd(aDatSacado,SA1->A1_EST)
+            // [6] CEP cadastral
+            aadd(aDatSacado,SA1->A1_CEP)
+            // [7] CPF ou CNPJ do pagador
+            aadd(aDatSacado,SA1->A1_CGC)
 
         Else
 
-            aDatSacado   := {alltrim(SA1->A1_NOME)              ,;   // [1]Razão Social
-            alltrim(SA1->A1_COD )+"-"+SA1->A1_LOJA              ,;   // [2]Código
-            alltrim(SA1->A1_ENDCOB)+"-"+alltrim(SA1->A1_BAIRROC),;   // [3]Endereço
-            alltrim(SA1->A1_MUNC)                               ,;   // [4]Cidade
-            SA1->A1_ESTC                                        ,;   // [5]Estado
-            SA1->A1_CEPC                                        ,;   // [6]CEP
-            SA1->A1_CGC                                         }    // [7]CGC
+            aDatSacado   := {}
+            // [1] Nome do pagador
+            aadd(aDatSacado,alltrim(SA1->A1_NOME))
+            // [2] Código e loja do pagador
+            aadd(aDatSacado,alltrim(SA1->A1_COD )+"-"+SA1->A1_LOJA)
+            // [3] Endereço e bairro de cobrança
+            aadd(aDatSacado,alltrim(SA1->A1_ENDCOB)+"-"+alltrim(SA1->A1_BAIRROC))
+            // [4] Município de cobrança
+            aadd(aDatSacado,alltrim(SA1->A1_MUNC))
+            // [5] UF de cobrança
+            aadd(aDatSacado,SA1->A1_ESTC)
+            // [6] CEP de cobrança
+            aadd(aDatSacado,SA1->A1_CEPC)
+            // [7] CPF ou CNPJ do pagador
+            aadd(aDatSacado,SA1->A1_CGC)
 
         EndIF
 
-        //Valida o preenchimento da agencia/conta de impressão do boleto de titulos importados
-        IF empty(aDadosBanco[3]) .And. SE1->E1_TIPO = 'NF '
-
-            IF select('SA6') < 1
-                SA6->(dbSelectArea('SA6'))
-            EndIF
-
-            SA6->(dbSetOrder(1),dbSeek(xFilial('SA6')+'033'))
-
-            aDadosBanco[3] := alltrim(SA6->A6_AGENCIA)
-            aDadosBanco[4] := alltrim(SA6->A6_NUMCON)
-            aDadosBanco[5] := alltrim(SA6->A6_DVCTA)
-
+        nValorBoleto := SE1->(round(E1_SALDO + E1_SDACRES - E1_SDDECRE,2))
+        IF nValorBoleto <= 0 .Or. nValorBoleto > 99999999.99
+            cFalhas += cDocumento + ' - Valor fora do intervalo do boleto.' + chr(13) + chr(10)
+            incProc()
+            Loop
         EndIF
 
-        IF SE1->E1_PORTADO <> '033'
-
-            reclock("SE1",.F.)
-            SE1->E1_NUMBCO  := ""
-            SE1->E1_PORTADO := SA6->A6_COD
-            SE1->E1_AGEDEP  := SA6->A6_AGENCIA
-            SE1->E1_NUMCON  := SA6->A6_NUMCON
-            msunlock()
-
+        cNossoNumero := U_FNUMBCO()
+        IF empty(cNossoNumero)
+            cFalhas += cDocumento + ' - Nosso Numero ou conta indisponivel para emissao.' + chr(13) + chr(10)
+            incProc()
+            Loop
         EndIF
 
-IF empty(SE1->E1_NUMBCO)
-            U_FNUMBCO()
+        // Mesma taxa de 2% ao mes do segmento P (127-141) do 033.2re.
+        nTaxaJur := round(nValorBoleto * (2 / 100) / 30,2)
+        IF .not. recLock('SE1',.F.)
+            cFalhas += cDocumento + ' - Nao foi possivel gravar o valor diario de juros.' + chr(13) + chr(10)
+            incProc()
+            Loop
         EndIF
+        SE1->E1_VALJUR := nTaxaJur
+        SE1->(msUnlock())
 
-dbSelectArea("SE1")
+        aCodBarras := getBarras(cCodigoBenef,padL(cNossoNumero,13,'0'),cFatorV,nValorBoleto)
+        aDadosTit  := {}
+        // [1] Número do documento de cobrança
+        aadd(aDadosTit,cDocumento)
+        // [2] Data de emissão do título
+        aadd(aDadosTit,SE1->E1_EMISSAO)
+        // [3] Data de emissão do boleto
+        aadd(aDadosTit,date())
+        // [4] Data de vencimento real do título
+        aadd(aDadosTit,dVencimento)
+        // [5] Valor do boleto
+        aadd(aDadosTit,nValorBoleto)
+        // [6] Nosso Número
+        aadd(aDadosTit,cNossoNumero)
+        // [7] Prefixo do título
+        aadd(aDadosTit,SE1->E1_PREFIXO)
+        // [8] Espécie do título
+        aadd(aDadosTit,'DM')
+        // [9] Valor diário dos juros de mora
+        aadd(aDadosTit,nTaxaJur)
 
-        _nVlrAbat       :=  somaabat(SE1->E1_PREFIXO,SE1->E1_NUM,SE1->E1_PARCELA,"R",1,,SE1->E1_CLIENTE,SE1->E1_LOJA)
-        _nVlrAbat       += SE1->E1_DECRESC
-
-        aCodBarras        := getBarras()
-
-        nTaxaJur        := ((2 / 100) / 30) * SE1->(E1_SALDO + E1_ACRESC)
-        SE1->(reclock('SE1',.F.),E1_PORCJUR := (2 / 100) / 30, E1_VALJUR := nTaxaJur, msunlock())
-
-        aDadosTit       := {    E1_NUM+"-"+E1_PARCELA               ,;  // [1] Número do título
-        E1_EMISSAO                          ,;  // [2] Data da emissão do título
-        date()                              ,;  // [3] Data da emissão do boleto
-        datavalida(E1_VENCREA,.T.)          ,;  // [4] Data do vencimento
-        (E1_SALDO + E1_ACRESC - _nVlrAbat)  ,;  // [5] Valor do título
-        aCodBarras[3]                         ,;  // [6] Nosso Número (Ver fórmula para calculo)
-        E1_PREFIXO                          ,;  // [7] Prefixo da NF
-        'DM'                                ,;  // [8] Tipo do Titulo
-        nTaxaJur                            ,;  // [9] Taxa Permanencia diaria
-        2                                   ,}  // [10] Taxa de Juros
-
-//-- Executa o preenchimento dos dados do relatorio e a impressao
+        oPrint:startPage()
         impress(oPrint,aDadosEmp,aDadosTit,aDadosBanco,aDatSacado,aBolText,aCodBarras)
-
-dbSkip()
+        oPrint:endPage()
+        nImpressos++
         incProc()
 
     Next x
 
-    oPrint:endPage()     // Finaliza a página
+    IF .not. empty(cFalhas)
+        fwAlertWarning(cFalhas,'Boletos nao emitidos')
+    EndIF
 
-    oPrint:preview()
+    IF nImpressos > 0
+        oPrint:preview()
+    EndIF
 
 Return nil
 
@@ -283,6 +353,7 @@ Static Function impress(oPrint,aDadosEmp,aDadosTit,aDadosBanco,aDatSacado,aBolTe
     //3.Tamanho em Pixels
     //5.Bold (T/F)
     //
+    oFont6n     := tFont():new("Arial",9,6,.T.,.F.,5,.T.,5,.T.,.F.)
     oFont8      := tFont():New("Arial",9,8 ,.T.,.F.,5,.T.,5,.T.,.F.)
     oFont9      := tFont():New("Arial",9,9 ,.T.,.F.,5,.T.,5,.T.,.F.)
     oFont10     := tFont():New("Arial",9,10,.T.,.T.,5,.T.,5,.T.,.F.)
@@ -296,7 +367,7 @@ Static Function impress(oPrint,aDadosEmp,aDadosTit,aDadosBanco,aDatSacado,aBolTe
     oPrint:say(0150,1060,"Agência/Código Beneficiário"                            ,oFont8)
     oPrint:say(0200,1060,SEE->(alltrim(EE_AGENCIA) + '/' + alltrim(EE_CODEMP))     ,oFont10)
     oPrint:say(0150,1510,"Nro.Documento"                                          ,oFont8)
-    oPrint:say(0200,1510,(alltrim(aDadosTit[7]))+"-"+alltrim(substr(aDadosTit[1],1,9))+"/"+IIF(!empty(alltrim(substr(aDadosTit[1],12,2))),substr(aDadosTit[1],12,2) ,SE1->E1_PARCELA), oFont10) //Prefixo +Numero+Parcela
+    oPrint:say(0200,1510,aDadosTit[1]                                               ,oFont10) // Numero do documento
     oPrint:say(0250,100 ,"Pagador"                                                ,oFont8)
     oPrint:say(0300,100 ,aDatSacado[1]                                            ,oFont8) //Nome
     oPrint:say(0250,1060,"Vencimento"                                             ,oFont8)
@@ -347,11 +418,11 @@ Static Function impress(oPrint,aDadosEmp,aDadosTit,aDadosBanco,aDatSacado,aBolTe
     //
     // LOGOTIPO
     IF File(cBmp)
-        oPrint:sayBitmap( 0600,0100,cBmp,0100,0100 )
-        oPrint:say(0640,240,"SANTANDER",oFont10 )   // [2]Nome do Banco
+        oPrint:sayBitmap( 0600,0100,cBmp,0300,0100 )
     Else
         oPrint:say(0644,100,aDadosBanco[2] ,oFont15n )  // [2]Nome do Banco
     EndIF
+    oPrint:say(0644,570,"033-7",oFont14n)
     oPrint:say(0644,820,aCodBarras[2],oFont14n)          // Linha Digitavel do Codigo de Barras   1934
     oPrint:line(0910,100,0910,2300 )
     oPrint:line(0980,100,0980,2300 )
@@ -367,13 +438,13 @@ Static Function impress(oPrint,aDadosEmp,aDadosTit,aDadosBanco,aDatSacado,aBolTe
     oPrint:say(0850,100 ,alltrim(substr(aDadosEmp[2],2, 50))+" "+alltrim(aDadosEmp[3]),oFont6n) //Nome + CNPJ
     oPrint:say(0850,2040,SEE->(alltrim(EE_AGENCIA) + '/' + alltrim(EE_CODEMP))         ,oFont10)
     oPrint:say(0940,100 ,dtoc(aDadosTit[2])                                           ,oFont10) // Emissao do Titulo (E1_EMISSAO)
-    oPrint:say(0940,605 ,(alltrim(aDadosTit[7]))+"-"+alltrim(substr(aDadosTit[1],1,9))+"/"+IIF(!empty(alltrim(substr(aDadosTit[1],12,2))),substr(aDadosTit[1],12,2) ,SE1->E1_PARCELA),oFont10) //Prefixo +Numero+Parcela
+    oPrint:say(0940,605 ,aDadosTit[1]                                               ,oFont10) // Numero do documento
     oPrint:say(0940,1050,aDadosTit[8]                                                 ,oFont10) //Tipo do Titulo
     oPrint:say(0940,1455,"N"                                                          ,oFont10)
     oPrint:say(0940,1655,dtoc(aDadosTit[3])                                           ,oFont10) // Data impressao
 
     oPrint:say(0910,1910,"Nosso Número"                                           ,oFont8)
-    oPrint:say(0940,1990,SE1->E1_NUMBCO                                           ,oFont10)
+    oPrint:say(0940,1990,aDadosTit[6]                                           ,oFont10)
     oPrint:say(1010,555 ,aDadosBanco[6]                                           ,oFont10)
     oPrint:say(1010,805 ,"R$"                                                     ,oFont10)
     oPrint:say(0980,1555,"Valor"                                                  ,oFont8)
@@ -381,7 +452,7 @@ Static Function impress(oPrint,aDadosEmp,aDadosTit,aDadosBanco,aDatSacado,aBolTe
     oPrint:say(1100,100 ,aBolText[1],oFont8)
     oPrint:say(1130,100 ,aBolText[2],oFont8)
     oPrint:say(1160,100 ,aBolText[3],oFont8)
-    oPrint:say(1190,100 ,aBolText[4]+"Após "+dtoc(aDadosTit[4])+" cobrar juros de R$ "+alltrim(transform(SE1->E1_VALJUR,"@E 99.99"))+" por dia de atraso."  ,oFont8)
+    oPrint:say(1190,100 ,aBolText[4]+"Após "+dtoc(aDadosTit[4])+" cobrar juros de R$ "+alltrim(transform(aDadosTit[9],"@E 999,999,999.99"))+" por dia (aprox., 2% ao mês)."  ,oFont8)
 
     oPrint:say(1280,100 ,aBolText[7],oFont8)
     oPrint:say(1310,100 ,aBolText[8],oFont8)
@@ -398,7 +469,7 @@ Static Function impress(oPrint,aDadosEmp,aDadosTit,aDadosBanco,aDatSacado,aBolTe
     Else
         oPrint:say(1536,1500 ,"C.P.F.: "+transform(aDatSacado[7],"@R 999.999.999-99"),oFont10) // CPF
     EndIF
-    oPrint:say(1589,1850,SE1->E1_NUMBCO                                              ,oFont10)
+    oPrint:say(1589,1850,aDadosTit[6]                                              ,oFont10)
     oPrint:say(1645,1470,"Autenticação Mecânica -"                            ,oFont10)
     oPrint:say(1645,1900,"Recibo do Pagador"                                  ,oFont10)
     oPrint:line(1120,1900,1120,2300 )
@@ -416,11 +487,11 @@ Static Function impress(oPrint,aDadosEmp,aDadosTit,aDadosBanco,aDatSacado,aBolTe
     //
     // LOGOTIPO
     IF File(cBmp)
-        oPrint:sayBitmap( 1920,0100,cBmp,0100,0100 )
-        oPrint:say(1960,240,"SANTANDER",oFont10 )  // [2]Nome do Banco
+        oPrint:sayBitmap( 1920,0100,cBmp,0300,0100 )
     Else
         oPrint:say(1964,100,aDadosBanco[2],oFont15n ) // [2]Nome do Banco                     1934
     EndIF
+    oPrint:say(1964,570,"033-7",oFont14n)
     oPrint:say(1964,820,aCodBarras[2],oFont14n)         // Linha Digitavel do Codigo de Barras   1934
     oPrint:line(2230,100,2230,2300 )
     oPrint:line(2300,100,2300,2300 )
@@ -442,11 +513,11 @@ Static Function impress(oPrint,aDadosEmp,aDadosTit,aDadosBanco,aDatSacado,aBolTe
     //
     oPrint:say(2170,2040,SEE->(alltrim(EE_AGENCIA) + '/' + alltrim(EE_CODEMP))                    ,oFont10)
     oPrint:say(2260,100 ,dtoc(aDadosTit[2])                                                       ,oFont10) // Emissao do Titulo (E1_EMISSAO)
-    oPrint:say(2260,605 ,(alltrim(aDadosTit[7]))+"-"+alltrim(substr(aDadosTit[1],1,9))+"/"+IIF(!empty(alltrim(substr(aDadosTit[1],12,2))),substr(aDadosTit[1],12,2) ,SE1->E1_PARCELA),oFont10) //Prefixo +Numero+Parcela
+    oPrint:say(2260,605 ,aDadosTit[1]                                               ,oFont10) // Numero do documento
     oPrint:say(2260,1050,aDadosTit[8]                                                             ,oFont10) //Tipo do Titulo
     oPrint:say(2260,1455,"N"                                                                      ,oFont10) // 2230
     oPrint:say(2260,1655,dtoc(aDadosTit[3])                                                       ,oFont10) // Data impressao  2230
-    oPrint:say(2260,1990,SE1->E1_NUMBCO                                                           ,oFont10) // 2230
+    oPrint:say(2260,1990,aDadosTit[6]                                                           ,oFont10) // 2230
     oPrint:say(2330,555 ,aDadosBanco[6]                                                           ,oFont10) // 2300
     oPrint:say(2330,805 ,"R$"                                                                     ,oFont10) // 2300
     oPrint:say(2300,1555,"Valor"                                                                  ,oFont8)  // 2270
@@ -454,7 +525,7 @@ Static Function impress(oPrint,aDadosEmp,aDadosTit,aDadosBanco,aDatSacado,aBolTe
     oPrint:say(2420,100 ,aBolText[1],oFont8)
     oPrint:say(2450,100 ,aBolText[2],oFont8)
     oPrint:say(2480,100 ,aBolText[3],oFont8)
-    oPrint:say(2510,100 ,aBolText[4]+"Após "+dtoc(aDadosTit[4])+" cobrar juros de R$ "+alltrim(transform(SE1->E1_VALJUR,"@E 99.99"))+" por dia de atraso."  ,oFont8)
+    oPrint:say(2510,100 ,aBolText[4]+"Após "+dtoc(aDadosTit[4])+" cobrar juros de R$ "+alltrim(transform(aDadosTit[9],"@E 999,999,999.99"))+" por dia (aprox., 2% ao mês)."  ,oFont8)
 
     oPrint:say(2600,100 ,aBolText[7],oFont8)
     oPrint:say(2630,100 ,aBolText[8],oFont8)
@@ -472,7 +543,7 @@ Static Function impress(oPrint,aDadosEmp,aDadosTit,aDadosBanco,aDatSacado,aBolTe
         oPrint:say(2856,1500 ,"C.P.F.: "+transform(aDatSacado[7],"@R 999.999.999-99"),oFont10) // CPF        2879
     EndIF
 
-    oPrint:say(2909,1850,SE1->E1_NUMBCO  ,oFont10)
+    oPrint:say(2909,1850,aDadosTit[6]  ,oFont10)
     oPrint:say(2965,1470,"Autenticação Mecânica -"                        ,oFont10)
     oPrint:say(2965,1900,"Ficha de Compensação"                           ,oFont10)      // 2935 + 280      = 3215
     oPrint:line(2440,1900,2440,2300 )
@@ -752,7 +823,7 @@ Static Function getTitulos(_cFilial)
         (cAliasTrb)->Numero     := (cAliasSQL)->E1_NUM
         (cAliasTrb)->Parcela    := (cAliasSQL)->E1_PARCELA
         (cAliasTrb)->Tipo       := (cAliasSQL)->E1_TIPO
-        (cAliasTrb)->Valor      := (cAliasSQL)->(E1_SALDO - E1_DECRESC + E1_ACRESC)
+        (cAliasTrb)->Valor      := (cAliasSQL)->(round(E1_SALDO + E1_SDACRES - E1_SDDECRE,2))
         (cAliasTrb)->Cliente    := (cAliasSQL)->E1_NOMCLI
         (cAliasTrb)->Emissao    := (cAliasSQL)->E1_EMISSAO
         (cAliasTrb)->Vencimento := (cAliasSQL)->E1_VENCREA
@@ -888,39 +959,44 @@ Return
     @type  Static Function
     @author Klaus Wolfgram
 /*/
-Static Function getBarras()
-    Local nValor             := SE1->(E1_SALDO - E1_DECRESC + E1_ACRESC)
-    Local nVlrAbat           := somaabat(SE1->E1_PREFIXO,SE1->E1_NUM,SE1->E1_PARCELA,"R",1,,SE1->E1_CLIENTE,SE1->E1_LOJA)
-    Local cCB                := ''
-    Local cNN                := ''
-    Local cRN                := ''
-    Local cLivre             := ''
-    Local cCodBar            := ''
-    Local cCampo1            := ''
-    Local cCampo2            := ''
-    Local cCampo3            := ''
-    Local cCampo4            := ''
-    Local cCampo5            := ''
-    Local cDac1              := ''
-    Local cDac2              := ''
-    Local cDac3              := ''
-    Local cNossoNum          := strzero(val(SE1->E1_NUMBCO),13)
-    Local cFatorV            := strzero(SE1->E1_VENCREA - ctod("07/10/97"),4)
-    Local cValor             := strzero(int((nValor - nVlrAbat) * 100),10)
+Static Function getBarras(cCodigoBenef as Character,cNossoNum as Character,cFatorV as Character,nValor as Numeric)
 
-    IF SE1->E1_VENCREA >= stod('20250222')
-        cFatorV     := cValToChar(SE1->E1_VENCREA - ctod("07/10/97"))
-        cFatorV     := substr(cFatorV,1,1) + substr(cFatorV,3)
-    EndIF
+    Local cCB                as Character
+    Local cRN                as Character
+    Local cLivre             as Character
+    Local cCodBar            as Character
+    Local cCampo1            as Character
+    Local cCampo2            as Character
+    Local cCampo3            as Character
+    Local cCampo4            as Character
+    Local cCampo5            as Character
+    Local cDac1              as Character
+    Local cDac2              as Character
+    Local cDac3              as Character
+    Local cValor             as Character
 
-cCampo1         := "033"
+    cCB             := ''
+    cRN             := ''
+    cLivre          := ''
+    cCodBar         := ''
+    cCampo1         := ''
+    cCampo2         := ''
+    cCampo3         := ''
+    cCampo4         := ''
+    cCampo5         := ''
+    cDac1           := ''
+    cDac2           := ''
+    cDac3           := ''
+    cValor          := strZero(round(nValor * 100,0),10)
+
+    cCampo1         := "033"
     cCampo1         += "9"
     cCampo1         += "9"
-    cCampo1         += substr(SEE->EE_CODEMP,1,4)
+    cCampo1         += substr(cCodigoBenef,1,4)
     cDac1           := getDAC(cCampo1)
     cCampo1         := substr(cCampo1,1,5) + '.' + substr(cCampo1,6,4) + cValToChar(cDac1)
 
-    cCampo2         := substr(SEE->EE_CODEMP,5,3)
+    cCampo2         := substr(cCodigoBenef,5,3)
     cCampo2         += substr(cNossoNum,1,7)
     cDac2           := getDAC(cCampo2)
     cCampo2         := substr(cCampo2,1,5) + '.' + substr(cCampo2,6,5) + cValToChar(cDac2)
@@ -931,18 +1007,54 @@ cCampo1         := "033"
     cDac3           := getDAC(cCampo3)
     cCampo3         := substr(cCampo3,1,5) + '.' + substr(cCampo3,6,5) + cValToChar(cDac3)
 
-    cLivre          := '9'   + left(SEE->EE_CODEMP,7) + cNossoNum + '0' + '101'
+    cLivre          := '9'   + cCodigoBenef + cNossoNum + '0' + '101'
     cCodBar         := '033' + '9' + cFatorV + cValor + cLivre
 
     cCampo4         := getDAC2(cCodBar)
 
     cCampo5         := cFatorV + cValor
 
-    cNN             := cNossoNum
     cCB             := '033' + '9' + cCampo4 + cFatorV + cValor + cLivre
     cRN             := cCampo1 + ' ' + cCampo2 + ' ' + cCampo3 + ' ' + cCampo4 + ' ' + cCampo5
 
-Return {cCB,cRN,cNN}
+Return {cCB,cRN}
+
+Static Function fatorVencimento(dVencimento as Date)
+
+    Local dBase     as Date
+    Local dReinicio as Date
+    Local nFator    as Numeric
+
+    dBase     := stod('19971007')
+    dReinicio := stod('20250222')
+
+    IF empty(dVencimento) .Or. dVencimento <= dBase
+        Return ''
+    EndIF
+
+    IF dVencimento < dReinicio
+        nFator := dateDiffDay(dBase,dVencimento)
+    Else
+        nFator := 1000 + dateDiffDay(dReinicio,dVencimento)
+    EndIF
+
+    IF nFator < 1 .Or. nFator > 9999
+        Return ''
+    EndIF
+
+Return strZero(nFator,4)
+
+Static Function somenteDigitos(cValor as Character)
+
+    Local nPos as Numeric
+
+    For nPos := 1 To len(cValor)
+        IF .not. (substr(cValor,nPos,1) $ '0123456789')
+            Return .F.
+        EndIF
+    Next nPos
+
+Return .not. empty(cValor)
 
 /*/{Protheus.doc} getDAC
     Calcula o digito verificador de um campo da linha digitavel.
@@ -950,6 +1062,7 @@ Return {cCB,cRN,cNN}
     @author Klaus Wolfgram
 /*/
 Static Function getDAC(cCampo)
+
     Local x                  := 0
     Local y                  := 2
     Local n1                 := 0
@@ -984,6 +1097,7 @@ Return cDV
     @author Klaus Wolfgram
 /*/
 Static Function getDAC2(cCB)
+
     Local x                  := 0
     Local y                  := 2
     Local n                  := 0
@@ -1011,47 +1125,68 @@ Static Function getDAC2(cCB)
 /*/
 Function U_FNUMBCO()
 
-    Local cNumBco := ''
-    Local _nAux   := 0
-    Local nResto  := 0
-    Local nBase   := 2
-    Local xDac    := Nil
-    Local x       := 0
+    Local cNumBco       as Character
+    Local cSequencia    as Character
+    Local nSequencia    as Numeric
+    Local nTamSequencia as Numeric
+    Local nSoma         as Numeric
+    Local nPeso         as Numeric
+    Local nResto        as Numeric
+    Local nDigito       as Numeric
+    Local nPos          as Numeric
 
-    IF SEE->EE_CODIGO <> '033'
+    cNumBco       := ''
+    cSequencia    := ''
+    nTamSequencia := len(SEE->EE_NUMBCO)
+    nSoma         := 0
+    nPeso         := 2
+
+    IF SEE->EE_CODIGO <> '033' .Or. .not. recLock('SE1',.F.)
         Return ''
     EndIF
 
-    IF empty(SEE->EE_NUMBCO)
-        SEE->(reclock(alias(),.F.), EE_NUMBCO := '0',msunlock())
-    EndIF
-
-    cNumBco := strzero(val(SEE->EE_NUMBCO) + 1,12)
-
-    SEE->(reclock(alias(),.F.), EE_NUMBCO := strzero(val(cNumBco),6) ,msunlock())
-
-
-    For x := len(cNumBco) To 1 step -1
-
-        _nAux += val(Substr(cNumBco,x,1)) * nBase++
-
-        IF nBase = 9
-            nBase := 2
+    IF SE1->E1_PORTADO == '033' .And. .not. empty(SE1->E1_NUMBCO)
+        cNumBco := alltrim(SE1->E1_NUMBCO)
+        IF ( .not. empty(SE1->E1_AGEDEP) .And. alltrim(SE1->E1_AGEDEP) <> alltrim(SA6->A6_AGENCIA) ) .Or. ;
+           ( .not. empty(SE1->E1_NUMCON) .And. alltrim(SE1->E1_NUMCON) <> alltrim(SA6->A6_NUMCON) ) .Or. ;
+           len(cNumBco) > 13 .Or. .not. somenteDigitos(cNumBco) .Or. val(cNumBco) == 0
+            cNumBco := ''
         EndIF
-
-    Next
-
-    nResto   := _nAux % 11
-
-    IF nResto = 0
-        xDac     := '0'
-    Else
-        xDac     := iif(nResto = 1,'P',cValToChar(11 - nResto))
+        SE1->(msUnlock())
+        Return cNumBco
     EndIF
 
-    cNumBco += xDac
-    cNumBco := strzero(val(cNumBco),8)
+    IF .not. recLock('SEE',.F.)
+        SE1->(msUnlock())
+        Return ''
+    EndIF
 
-    SE1->(reclock(alias(),.F.), E1_NUMBCO := cNumBco,msunlock())
+    cSequencia := alltrim(SEE->EE_NUMBCO)
+    nSequencia := val(cSequencia) + 1
+    IF ( .not. empty(cSequencia) .And. .not. somenteDigitos(cSequencia) ) .Or. ;
+       nSequencia > 9999999 .Or. len(alltrim(str(nSequencia,12,0))) > nTamSequencia .Or. len(SE1->E1_NUMBCO) < 8
+        SEE->(msUnlock())
+        SE1->(msUnlock())
+        Return ''
+    EndIF
+
+    cNumBco := strZero(nSequencia,7)
+    For nPos := len(cNumBco) To 1 Step -1
+        nSoma += val(substr(cNumBco,nPos,1)) * nPeso
+        nPeso := iif(nPeso == 9,2,nPeso + 1)
+    Next nPos
+
+    nResto  := nSoma % 11
+    nDigito := iif(nResto < 2,0,11 - nResto)
+    cNumBco += strZero(nDigito,1)
+
+    SEE->EE_NUMBCO := strZero(nSequencia,min(nTamSequencia,7))
+    SEE->(msUnlock())
+
+    SE1->E1_PORTADO := SA6->A6_COD
+    SE1->E1_AGEDEP  := SA6->A6_AGENCIA
+    SE1->E1_NUMCON  := SA6->A6_NUMCON
+    SE1->E1_NUMBCO  := cNumBco
+    SE1->(msUnlock())
 
 Return cNumBco
